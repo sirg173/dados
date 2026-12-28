@@ -1,0 +1,128 @@
+name: Crear APK
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Generar el proyecto Android
+        run: |
+          M=android/app/src/main
+          mkdir -p $M/assets $M/java/com/sergio/dados $M/res/drawable
+
+          cp dados.html $M/assets/index.html
+          curl -fsSL -o $M/assets/three.min.js https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js
+          curl -fsSL -o $M/assets/cannon.min.js https://cdnjs.cloudflare.com/ajax/libs/cannon.js/0.6.2/cannon.min.js
+          sed -i 's#https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/##; s#https://cdnjs.cloudflare.com/ajax/libs/cannon.js/0.6.2/##' $M/assets/index.html
+
+          cat > android/settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+
+          cat > android/app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.7.3' }
+          android {
+              namespace 'com.sergio.dados'
+              compileSdk 34
+              signingConfigs {
+                  debug {
+                      storeFile file('../../firma.p12')
+                      storeType 'PKCS12'
+                      storePassword System.getenv('CLAVE')
+                      keyAlias 'dados'
+                      keyPassword System.getenv('CLAVE')
+                  }
+              }
+              defaultConfig {
+                  applicationId 'com.sergio.dados'
+                  minSdk 26
+                  targetSdk 34
+                  versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1') as int)
+                  versionName '1.' + (System.getenv('GITHUB_RUN_NUMBER') ?: '1')
+              }
+          }
+          EOF
+
+          cat > $M/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.VIBRATE"/>
+            <application android:label="Dados 3D" android:icon="@drawable/icon"
+                android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
+              <activity android:name=".MainActivity" android:exported="true"
+                  android:screenOrientation="portrait">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+
+          cat > $M/res/drawable/icon.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp"
+              android:viewportWidth="108" android:viewportHeight="108">
+            <path android:fillColor="#14503f" android:pathData="M0,0h108v108h-108z"/>
+            <path android:fillColor="#f3ecd9" android:pathData="M34,22h40a12,12 0,0 1,12 12v40a12,12 0,0 1,-12 12h-40a12,12 0,0 1,-12 -12v-40a12,12 0,0 1,12 -12z"/>
+            <path android:fillColor="#16201d" android:pathData="M32,38a6,6 0,1 0,12 0a6,6 0,1 0,-12 0M48,54a6,6 0,1 0,12 0a6,6 0,1 0,-12 0M64,70a6,6 0,1 0,12 0a6,6 0,1 0,-12 0"/>
+          </vector>
+          EOF
+
+          cat > $M/java/com/sergio/dados/MainActivity.java <<'EOF'
+          package com.sergio.dados;
+
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+
+          public class MainActivity extends Activity {
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  WebView web = new WebView(this);
+                  WebSettings s = web.getSettings();
+                  s.setJavaScriptEnabled(true);
+                  s.setAllowFileAccess(true);
+                  s.setMediaPlaybackRequiresUserGesture(false);
+                  setContentView(web);
+                  web.loadUrl("file:///android_asset/index.html");
+              }
+          }
+          EOF
+      - name: Preparar la firma
+        env:
+          CLAVE: ${{ secrets.CLAVE }}
+        run: |
+          test -n "$CLAVE" || { echo "Falta el secreto CLAVE"; exit 1; }
+          if [ ! -f firma.p12 ]; then
+            keytool -genkeypair -keystore firma.p12 -storetype PKCS12 -storepass "$CLAVE" -alias dados -keyalg RSA -keysize 2048 -validity 10000 -dname CN=Dados
+            git config user.name github-actions
+            git config user.email github-actions@users.noreply.github.com
+            git add firma.p12
+            git commit -m "Firma de la app"
+            git push
+          fi
+      - name: Compilar
+        env:
+          CLAVE: ${{ secrets.CLAVE }}
+        run: gradle -p android :app:assembleDebug
+      - name: Publicar el APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk dados.apk
+          gh release create "1.${{ github.run_number }}" dados.apk --title "Dados 3D 1.${{ github.run_number }}" --notes "APK para Android"
