@@ -57,9 +57,9 @@ const geo=new THREE.BoxGeometry(2,2,2,12,12,12);
 {const p=geo.attributes.position,n=geo.attributes.normal,v=new THREE.Vector3(),c=new THREE.Vector3(),r=.28,k=1-r;
 for(let i=0;i<p.count;i++){v.fromBufferAttribute(p,i);c.set(Math.max(-k,Math.min(k,v.x)),Math.max(-k,Math.min(k,v.y)),Math.max(-k,Math.min(k,v.z)));v.sub(c).normalize();n.setXYZ(i,v.x,v.y,v.z);v.multiplyScalar(r).add(c);p.setXYZ(i,v.x,v.y,v.z)}}
 
-const world=new CANNON.World();world.gravity.set(0,-45,0);world.allowSleep=true;world.solver.iterations=16;
+const world=new CANNON.World();world.gravity.set(0,-45,0);world.allowSleep=true;world.solver.iterations=24;
 const mat=new CANNON.Material();
-world.addContactMaterial(new CANNON.ContactMaterial(mat,mat,{friction:.25,restitution:.4}));
+world.addContactMaterial(new CANNON.ContactMaterial(mat,mat,{friction:.35,restitution:.3}));
 function wall(ax,ang){const b=new CANNON.Body({mass:0,material:mat,shape:new CANNON.Plane()});if(ang)b.quaternion.setFromAxisAngle(new CANNON.Vec3(...ax),ang);world.add(b);return b}
 wall([1,0,0],-Math.PI/2);
 const L=wall([0,1,0],Math.PI/2),Rt=wall([0,1,0],-Math.PI/2),B=wall(),F=wall([0,1,0],Math.PI);
@@ -72,7 +72,7 @@ function resize(){
   const hit=(x,y)=>{const v=new THREE.Vector3(x,y,.5).unproject(cam).sub(cam.position);return v.multiplyScalar((1-cam.position.y)/v.y).add(cam.position)};
   W=hit(.94,-.5).x;Z0=hit(0,.7).z;Z1=hit(0,-.48).z;
   L.position.x=-W;Rt.position.x=W;B.position.z=Z0;F.position.z=Z1;
-  dice.forEach(o=>{const p=o.b.position;p.x=Math.max(1-W,Math.min(W-1,p.x));p.z=Math.max(Z0+1,Math.min(Z1-1,p.z));o.b.wakeUp()});
+  dice.forEach(o=>{const p=o.b.position;p.x=Math.max(1-W,Math.min(W-1,p.x));p.z=Math.max(Z0+1,Math.min(Z1-1,p.z));o.m.position.copy(o.b.position)});
 }
 
 let ac,sound=true,last=0;
@@ -86,41 +86,59 @@ function clack(v){
 }
 
 const dice=[],res=document.getElementById('res');
-let count=2,rolling=false,t0=0;
+let count=2,rolling=false,t0=0,play=[],shown=-1,hit=0;
 const rnd=(a,b)=>a+Math.random()*(b-a);
 function setCount(n){
-  count=n;
+  count=n;rolling=false;
   while(dice.length){const o=dice.pop();scene.remove(o.m);world.remove(o.b)}
   for(let i=0;i<n;i++){
     const m=new THREE.Mesh(geo,mats);m.castShadow=m.receiveShadow=true;scene.add(m);
     const b=new CANNON.Body({mass:1,material:mat,shape:new CANNON.Box(new CANNON.Vec3(1,1,1))});
     b.sleepSpeedLimit=.25;b.sleepTimeLimit=.35;b.linearDamping=.1;b.angularDamping=.1;
-    b.addEventListener('collide',e=>clack(Math.abs(e.contact.getImpactVelocityAlongNormal())));
+    b.addEventListener('collide',e=>{hit=Math.max(hit,Math.abs(e.contact.getImpactVelocityAlongNormal()))});
     world.add(b);dice.push({m,b});
   }
   [...nums.children].forEach((e,i)=>e.setAttribute('aria-pressed',i+1==n));
   roll();
 }
-function roll(){
-  try{ac=ac||new (window.AudioContext||window.webkitAudioContext)();ac.resume()}catch(e){}
+function throwDice(){
   const side=Math.random()<.5?-1:1;
   dice.forEach(({b},i)=>{
-    b.wakeUp();
-    b.position.set(side*(W-1.3-(i%2)*2.2),3+Math.floor(i/2)*2.4,rnd(0,Z1-1.5));
+    b.wakeUp();b.force.set(0,0,0);b.torque.set(0,0,0);
+    b.position.set(side*(W-1.8-(i%2)*3.5),3+Math.floor(i/2)*3.6,rnd(Z1-4,Z1-1.8));
     b.quaternion.set(rnd(-1,1),rnd(-1,1),rnd(-1,1),rnd(-1,1));b.quaternion.normalize();
-    b.velocity.set(-side*rnd(7,16),rnd(0,6),rnd(-18,-6));
-    b.angularVelocity.set(rnd(-22,22),rnd(-22,22),rnd(-22,22));
+    b.velocity.set(-side*rnd(6,13),rnd(0,4),rnd(-18,-8));
+    b.angularVelocity.set(rnd(-18,18),rnd(-18,18),rnd(-18,18));
   });
-  rolling=true;t0=performance.now();res.textContent='';
+}
+// calcula la tirada entera antes de enseñarla y repite si algún dado queda apoyado
+function simulate(){
+  let frames;
+  for(let t=0;t<30;t++){
+    throwDice();frames=[];
+    for(let f=0;f<480;f++){
+      hit=0;
+      for(let k=0;k<2;k++){
+        dice.forEach(({b})=>{const slow=b.velocity.length()<3&&b.angularVelocity.length()<4;b.angularDamping=b.linearDamping=slow?.45:.08});
+        world.step(1/120);
+      }
+      frames.push({hit,d:dice.map(({b})=>[b.position.clone(),b.quaternion.clone()])});
+      if(dice.every(o=>o.b.sleepState===CANNON.Body.SLEEPING))break;
+    }
+    if(dice.every(o=>o.b.sleepState===CANNON.Body.SLEEPING&&top_({quaternion:o.b.quaternion}).flat))break;
+  }
+  return frames;
+}
+function roll(){
+  if(rolling)return;
+  try{ac=ac||new (window.AudioContext||window.webkitAudioContext)();ac.resume()}catch(e){}
+  play=simulate();shown=-1;rolling=true;t0=performance.now();res.textContent='';
   navigator.vibrate&&navigator.vibrate(30);
 }
 const N=[[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]].map(a=>new THREE.Vector3(...a));
 function top_(m){let best=-2,val=0;N.forEach((n,i)=>{const y=n.clone().applyQuaternion(m.quaternion).y;if(y>best){best=y;val=VAL[i]}});return{val,flat:best>.96}}
 function finish(){
   const r=dice.map(o=>top_(o.m));
-  const bad=dice.filter((o,i)=>!r[i].flat);
-  if(bad.length&&performance.now()-t0<9000){ // dado apoyado: se le da un toque
-    bad.forEach(({b})=>{b.wakeUp();b.velocity.set(-b.position.x,8,-b.position.z*.5);b.angularVelocity.set(rnd(-6,6),0,rnd(-6,6))});return}
   rolling=false;
   const v=r.map(x=>x.val),sum=v.reduce((a,b)=>a+b,0);
   res.innerHTML=sum+(v.length>1?'<small>'+v.join(' + ')+'</small>':'');
@@ -138,13 +156,15 @@ shk.onclick=async()=>{try{if(window.DeviceMotionEvent&&DeviceMotionEvent.request
 
 addEventListener('resize',resize);
 resize();setCount(2);
-let prev=performance.now();
-(function loop(now){
+(function loop(now=performance.now()){
   requestAnimationFrame(loop);
-  const dt=Math.min(.05,((now||prev)-prev)/1000);prev=now||prev;
-  world.step(1/120,dt,8);
-  dice.forEach(({m,b})=>{m.position.copy(b.position);m.quaternion.copy(b.quaternion)});
-  if(rolling&&now-t0>600&&(dice.every(o=>o.b.sleepState===CANNON.Body.SLEEPING)||now-t0>7000))finish();
+  if(rolling){
+    const i=Math.max(0,Math.min(play.length-1,Math.floor((now-t0)*.06)));
+    for(let k=shown+1;k<=i;k++)if(play[k].hit)clack(play[k].hit);
+    shown=i;
+    dice.forEach(({m},j)=>{m.position.copy(play[i].d[j][0]);m.quaternion.copy(play[i].d[j][1])});
+    if(i===play.length-1)finish();
+  }
   R.render(scene,cam);
 })();
 </script>
