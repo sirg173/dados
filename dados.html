@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Dados 3D</title>
+<meta name="claude:search" content="Dados virtuales en 3D sobre un tapete. Se lanzan de uno a seis dados que ruedan y rebotan con física real, y se muestra la suma. Sirve como lanzador de dados para juegos de mesa.">
+<style>
+:root{--felt:#14503f;--ivory:#f3ecd9;--ink:#0d2b23;--brass:#d9a93f;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--felt);color:var(--ivory);font-family:Georgia,serif}
+canvas{position:fixed;inset:0;touch-action:none}
+#res{position:fixed;left:0;right:0;top:calc(14px + env(safe-area-inset-top,0px));text-align:center;font-size:44px;pointer-events:none;text-shadow:0 2px 6px #0008;min-height:52px}
+#res small{display:block;font-size:17px;opacity:.8}
+#bar{position:fixed;left:0;right:0;bottom:0;padding:12px 12px calc(14px + env(safe-area-inset-bottom,0px));display:flex;flex-direction:column;gap:10px;align-items:center}
+.row{display:flex;gap:8px}
+button{font:inherit;font-size:18px;border:1px solid var(--brass);background:var(--ink);color:var(--ivory);border-radius:8px;min-width:44px;height:44px}
+button[aria-pressed="true"]{background:var(--brass);color:var(--ink)}
+#roll{background:var(--brass);color:var(--ink);width:min(320px,90vw);height:56px;font-size:22px}
+</style>
+</head>
+<body>
+<div id="res" aria-live="polite"></div>
+<div id="bar">
+  <div class="row" id="nums"></div>
+  <div class="row"><button id="snd" aria-pressed="true">Sonido</button><button id="shk" aria-pressed="false">Agitar para tirar</button></div>
+  <button id="roll">Tirar dados</button>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/cannon.js/0.6.2/cannon.min.js"></script>
+<script>
+const R=new THREE.WebGLRenderer({antialias:true});
+R.setPixelRatio(Math.min(devicePixelRatio,2));
+R.shadowMap.enabled=true;R.shadowMap.type=THREE.PCFSoftShadowMap;
+document.body.prepend(R.domElement);
+const scene=new THREE.Scene();scene.background=new THREE.Color('#14503f');
+const cam=new THREE.PerspectiveCamera(35,1,1,200);
+scene.add(new THREE.HemisphereLight(0xffffff,0x335544,.65));
+const sun=new THREE.DirectionalLight(0xfff1d6,.7);
+sun.position.set(-8,22,6);sun.castShadow=true;sun.shadow.mapSize.set(2048,2048);
+Object.assign(sun.shadow.camera,{left:-20,right:20,top:20,bottom:-20});
+scene.add(sun);
+
+function tex(draw){const c=document.createElement('canvas');c.width=c.height=256;draw(c.getContext('2d'));return new THREE.CanvasTexture(c)}
+const felt=tex(g=>{g.fillStyle='#1b6a52';g.fillRect(0,0,256,256);for(let i=0;i<9000;i++){g.fillStyle=Math.random()<.5?'#0003':'#fff1';g.fillRect(Math.random()*256,Math.random()*256,1.5,1.5)}});
+felt.wrapS=felt.wrapT=THREE.RepeatWrapping;felt.repeat.set(14,14);
+const floor=new THREE.Mesh(new THREE.PlaneGeometry(90,90),new THREE.MeshStandardMaterial({map:felt,roughness:1}));
+floor.rotation.x=-Math.PI/2;floor.receiveShadow=true;scene.add(floor);
+
+const P={1:[[1,1]],2:[[0,0],[2,2]],3:[[0,0],[1,1],[2,2]],4:[[0,0],[2,0],[0,2],[2,2]],5:[[0,0],[2,0],[1,1],[0,2],[2,2]],6:[[0,0],[2,0],[0,1],[2,1],[0,2],[2,2]]};
+// orden de caras: +x -x +y -y +z -z (las opuestas suman 7)
+const VAL=[3,4,1,6,2,5];
+const mats=VAL.map(v=>new THREE.MeshStandardMaterial({roughness:.25,metalness:.05,map:tex(g=>{
+  g.fillStyle='#f3ecd9';g.fillRect(0,0,256,256);
+  for(const [x,y] of P[v]){g.fillStyle=v==1?'#b3261e':'#16201d';g.beginPath();g.arc(62+x*66,62+y*66,v==1?36:25,0,7);g.fill()}
+})}));
+const geo=new THREE.BoxGeometry(2,2,2,12,12,12);
+{const p=geo.attributes.position,n=geo.attributes.normal,v=new THREE.Vector3(),c=new THREE.Vector3(),r=.28,k=1-r;
+for(let i=0;i<p.count;i++){v.fromBufferAttribute(p,i);c.set(Math.max(-k,Math.min(k,v.x)),Math.max(-k,Math.min(k,v.y)),Math.max(-k,Math.min(k,v.z)));v.sub(c).normalize();n.setXYZ(i,v.x,v.y,v.z);v.multiplyScalar(r).add(c);p.setXYZ(i,v.x,v.y,v.z)}}
+
+const world=new CANNON.World();world.gravity.set(0,-45,0);world.allowSleep=true;world.solver.iterations=16;
+const mat=new CANNON.Material();
+world.addContactMaterial(new CANNON.ContactMaterial(mat,mat,{friction:.25,restitution:.4}));
+function wall(ax,ang){const b=new CANNON.Body({mass:0,material:mat,shape:new CANNON.Plane()});if(ang)b.quaternion.setFromAxisAngle(new CANNON.Vec3(...ax),ang);world.add(b);return b}
+wall([1,0,0],-Math.PI/2);
+const L=wall([0,1,0],Math.PI/2),Rt=wall([0,1,0],-Math.PI/2),B=wall(),F=wall([0,1,0],Math.PI);
+let W=5,Z0=-8,Z1=6;
+
+function resize(){
+  R.setSize(innerWidth,innerHeight);cam.aspect=innerWidth/innerHeight;
+  const d=Math.max(24,11.5/(.63*cam.aspect));
+  cam.position.set(0,d*.93,d*.37);cam.lookAt(0,0,0);cam.updateProjectionMatrix();cam.updateMatrixWorld();
+  const hit=(x,y)=>{const v=new THREE.Vector3(x,y,.5).unproject(cam).sub(cam.position);return v.multiplyScalar((1-cam.position.y)/v.y).add(cam.position)};
+  W=hit(.94,-.5).x;Z0=hit(0,.7).z;Z1=hit(0,-.48).z;
+  L.position.x=-W;Rt.position.x=W;B.position.z=Z0;F.position.z=Z1;
+  dice.forEach(o=>{const p=o.b.position;p.x=Math.max(1-W,Math.min(W-1,p.x));p.z=Math.max(Z0+1,Math.min(Z1-1,p.z));o.b.wakeUp()});
+}
+
+let ac,sound=true,last=0;
+function clack(v){
+  if(!sound||!ac||v<2||ac.currentTime-last<.035)return;last=ac.currentTime;
+  const len=ac.sampleRate*.05,buf=ac.createBuffer(1,len,ac.sampleRate),d=buf.getChannelData(0);
+  for(let i=0;i<len;i++)d[i]=(Math.random()*2-1)*Math.pow(1-i/len,8);
+  const s=ac.createBufferSource(),f=ac.createBiquadFilter(),g=ac.createGain();
+  s.buffer=buf;f.type='bandpass';f.frequency.value=1800+Math.random()*1600;g.gain.value=Math.min(1,v/18);
+  s.connect(f).connect(g).connect(ac.destination);s.start();
+}
+
+const dice=[],res=document.getElementById('res');
+let count=2,rolling=false,t0=0;
+const rnd=(a,b)=>a+Math.random()*(b-a);
+function setCount(n){
+  count=n;
+  while(dice.length){const o=dice.pop();scene.remove(o.m);world.remove(o.b)}
+  for(let i=0;i<n;i++){
+    const m=new THREE.Mesh(geo,mats);m.castShadow=m.receiveShadow=true;scene.add(m);
+    const b=new CANNON.Body({mass:1,material:mat,shape:new CANNON.Box(new CANNON.Vec3(1,1,1))});
+    b.sleepSpeedLimit=.25;b.sleepTimeLimit=.35;b.linearDamping=.1;b.angularDamping=.1;
+    b.addEventListener('collide',e=>clack(Math.abs(e.contact.getImpactVelocityAlongNormal())));
+    world.add(b);dice.push({m,b});
+  }
+  [...nums.children].forEach((e,i)=>e.setAttribute('aria-pressed',i+1==n));
+  roll();
+}
+function roll(){
+  try{ac=ac||new (window.AudioContext||window.webkitAudioContext)();ac.resume()}catch(e){}
+  const side=Math.random()<.5?-1:1;
+  dice.forEach(({b},i)=>{
+    b.wakeUp();
+    b.position.set(side*(W-1.3-(i%2)*2.2),3+Math.floor(i/2)*2.4,rnd(0,Z1-1.5));
+    b.quaternion.set(rnd(-1,1),rnd(-1,1),rnd(-1,1),rnd(-1,1));b.quaternion.normalize();
+    b.velocity.set(-side*rnd(7,16),rnd(0,6),rnd(-18,-6));
+    b.angularVelocity.set(rnd(-22,22),rnd(-22,22),rnd(-22,22));
+  });
+  rolling=true;t0=performance.now();res.textContent='';
+  navigator.vibrate&&navigator.vibrate(30);
+}
+const N=[[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]].map(a=>new THREE.Vector3(...a));
+function top_(m){let best=-2,val=0;N.forEach((n,i)=>{const y=n.clone().applyQuaternion(m.quaternion).y;if(y>best){best=y;val=VAL[i]}});return{val,flat:best>.96}}
+function finish(){
+  const r=dice.map(o=>top_(o.m));
+  const bad=dice.filter((o,i)=>!r[i].flat);
+  if(bad.length&&performance.now()-t0<9000){ // dado apoyado: se le da un toque
+    bad.forEach(({b})=>{b.wakeUp();b.velocity.set(-b.position.x,8,-b.position.z*.5);b.angularVelocity.set(rnd(-6,6),0,rnd(-6,6))});return}
+  rolling=false;
+  const v=r.map(x=>x.val),sum=v.reduce((a,b)=>a+b,0);
+  res.innerHTML=sum+(v.length>1?'<small>'+v.join(' + ')+'</small>':'');
+}
+const nums=document.getElementById('nums');
+for(let i=1;i<=6;i++){const b=document.createElement('button');b.textContent=i;b.setAttribute('aria-label',i+' dados');b.onclick=()=>setCount(i);nums.append(b)}
+document.getElementById('roll').onclick=roll;
+R.domElement.onclick=roll;
+const snd=document.getElementById('snd'),shk=document.getElementById('shk');
+snd.onclick=()=>{sound=!sound;snd.setAttribute('aria-pressed',sound)};
+let shake=false,lastShake=0;
+addEventListener('devicemotion',e=>{const a=e.accelerationIncludingGravity;if(!shake||!a)return;
+  if(Math.hypot(a.x,a.y,a.z)>22&&performance.now()-lastShake>1200){lastShake=performance.now();roll()}});
+shk.onclick=async()=>{try{if(window.DeviceMotionEvent&&DeviceMotionEvent.requestPermission&&await DeviceMotionEvent.requestPermission()!=='granted')return}catch(e){return}shake=!shake;shk.setAttribute('aria-pressed',shake)};
+
+addEventListener('resize',resize);
+resize();setCount(2);
+let prev=performance.now();
+(function loop(now){
+  requestAnimationFrame(loop);
+  const dt=Math.min(.05,((now||prev)-prev)/1000);prev=now||prev;
+  world.step(1/120,dt,8);
+  dice.forEach(({m,b})=>{m.position.copy(b.position);m.quaternion.copy(b.quaternion)});
+  if(rolling&&now-t0>600&&(dice.every(o=>o.b.sleepState===CANNON.Body.SLEEPING)||now-t0>7000))finish();
+  R.render(scene,cam);
+})();
+</script>
+</body>
+</html>
